@@ -13,54 +13,70 @@ pixel-serve-test/
 ├── package.json             # Workspace root (npm workspaces)
 ├── server/                  # Express server using pixel-serve-server
 │   ├── package.json
-│   ├── tsconfig.json
-│   └── src/
-│       └── index.ts
-├── client/                  # React app using pixel-serve-client
-│   ├── package.json
-│   ├── vite.config.ts
-│   ├── index.html
-│   └── src/
-│       ├── main.tsx
-│       ├── App.tsx
-│       ├── App.css
-│       └── index.css
-└── server/public/
-    ├── images/              # Public test images
-    └── private/             # Private user folders
-        ├── user1/
-        └── user2/
+│   ├── tsconfig.json        # Type-checks src/ and test/
+│   ├── tsconfig.build.json  # Builds src/ only
+│   ├── vitest.config.ts
+│   ├── src/
+│   │   ├── app.ts           # createApp(): middleware, configuration and routes
+│   │   └── index.ts         # Starts the app (PORT, HOST) and shuts it down
+│   ├── test/
+│   │   ├── integration.test.ts    # Requests to the app and the linked pixel-serve-server
+│   │   └── client-bundle.test.ts  # Production build of the client
+│   └── public/
+│       ├── images/          # Public test images
+│       └── private/         # Private user folders
+│           ├── user1/
+│           └── user2/
+└── client/                  # React app using pixel-serve-client
+    ├── package.json
+    ├── tsconfig.json
+    ├── tsconfig.node.json
+    ├── vite.config.ts
+    ├── index.html
+    └── src/
+        ├── main.tsx
+        ├── App.tsx
+        ├── App.css
+        ├── index.css
+        └── vite-env.d.ts
 ```
 
 ## Setup
 
-1. **Install root package dependencies:**
+You need Node.js 20.19+ or 22.12+, because of Vite. The server alone runs on Node.js 20.10 and newer.
+
+1. **Clone the three repositories into one folder.** The app links the two packages from the folders beside it.
 
 ```bash
-cd pixel-serve
-npm install
+mkdir pixel-serve && cd pixel-serve
+git clone https://github.com/Hiprax/pixel-serve-server.git
+git clone https://github.com/Hiprax/pixel-serve-client.git
+git clone https://github.com/Hiprax/pixel-serve-test.git
 ```
 
-2. **Build both packages:**
+2. **Install and build both packages:**
 
 ```bash
-cd pixel-serve-server && npm run build && cd ..
-cd pixel-serve-client && npm run build && cd ..
+cd pixel-serve-server && npm ci && npm run build && cd ..
+cd pixel-serve-client && npm ci && npm run build && cd ..
 ```
 
-3. **Install test app dependencies:**
+3. **Install the dependencies of the test app:**
 
 ```bash
 cd pixel-serve-test
 npm install
 ```
 
+The app uses the `dist/` folder of each package, so build a package again after you change it.
+
 ## Running the Test
+
+Run these commands in `pixel-serve-test`.
 
 ### Option 1: Run Both Together (Recommended)
 
 ```bash
-cd pixel-serve-test
 npm run dev
 ```
 
@@ -71,21 +87,31 @@ This starts both the server (port 3001) and client (port 5173) concurrently.
 In terminal 1:
 
 ```bash
-cd pixel-serve-test/server
-npm run dev
+npm run dev:server
 ```
 
 In terminal 2:
 
 ```bash
-cd pixel-serve-test/client
-npm run dev
+npm run dev:client
 ```
+
+## Checks
+
+Run these in `pixel-serve-test` before you push:
+
+```bash
+npm run type-check
+npm run build
+npm test
+```
+
+CI does not run `npm test`, so run it yourself. It sends requests to the server app, which uses the linked `pixel-serve-server`, and checks a production build of the client. Build both packages first. One test fetches an image from `picsum.photos` and is skipped when that host cannot be reached.
 
 ## Access
 
 - **Client UI:** [http://localhost:5173](http://localhost:5173)
-- **Server API:** [http://localhost:3001](http://localhost:3001)
+- **Server Info:** [http://localhost:3001/api/info](http://localhost:3001/api/info)
 - **Health Check:** [http://localhost:3001/api/health](http://localhost:3001/api/health)
 - **Image Endpoint:** [http://localhost:3001/api/pixel/serve](http://localhost:3001/api/pixel/serve)
 
@@ -118,9 +144,9 @@ The test server is configured with:
 | **Private directory**      | `./public/private/{userId}`                                                      |
 | **Internal website host**  | `localhost` (matches any port; requests whose `src` hostname is `localhost` are read from disk instead of fetched) |
 | **Allowed external hosts** | `images.unsplash.com`, `picsum.photos`, `*.picsum.photos`, `placekitten.com`, `via.placeholder.com` |
-| **Image bounds**           | 50-2000px                                                                        |
+| **Image bounds**           | 16-2000px                                                                        |
 | **Default quality**        | 80                                                                               |
-| **Cache**                  | 1 hour (`public, max-age=3600`)                                                  |
+| **Cache**                  | Public images 1 hour (`public, max-age=3600`); private images are checked before each use (`private, no-cache`) |
 | **ETag**                   | Enabled                                                                          |
 | **Request timeout**        | 10 seconds                                                                       |
 | **Max download size**      | 10MB                                                                             |
@@ -129,7 +155,7 @@ The test server is configured with:
 
 The server ships with a small set of production-flavored defaults so the demo doubles as a teaching example:
 
-- **`helmet`** — Applies standard security response headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options`, `Referrer-Policy`, etc.). CSP is intentionally disabled because the demo client uses inline styles; production deployments should re-enable CSP with an allowlist tailored to their bundle.
+- **`helmet`** — Applies standard security response headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options`, `Referrer-Policy`, etc.) and a strict Content-Security-Policy: `default-src 'none'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`. Its routes send only images and JSON, so the policy does not affect the page of the demo client, which Vite serves. A server that also sends HTML needs a policy that fits its pages.
 - **`express-rate-limit`** — Caps each client IP at 200 requests/minute. Image processing is CPU-heavy, so this protects the event loop against accidental request storms while staying permissive enough for the gallery demo to refresh freely.
 - **`CORS_ORIGIN` env override** — The allowed CORS origin defaults to `http://localhost:5173` but can be overridden with the `CORS_ORIGIN` environment variable. Multiple origins may be supplied as a comma-separated list, e.g. `CORS_ORIGIN="http://localhost:5173,https://demo.example.com"`.
 
@@ -155,9 +181,8 @@ Place test images in:
 
 **Images not loading:**
 
-- Check server logs for errors
 - Verify image files exist in the correct directories
-- Check browser console for CORS issues
+- Look at the `Cache-Control` header of the response: `max-age=60` marks a placeholder. The server sends one when it cannot use the image, and logs nothing.
 
 ## License
 

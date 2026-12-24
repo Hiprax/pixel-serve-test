@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerServe } from "pixel-serve-server";
@@ -12,6 +13,12 @@ const __dirname = path.dirname(__filename);
 // Static files directories.
 export const IMAGES_DIR = path.join(__dirname, "../public/images");
 export const PRIVATE_DIR = path.join(__dirname, "../public/private");
+
+// The version a release raises is the one in the root package.json, two levels
+// up from both `src` and `dist`; the workspaces keep versions of their own.
+const { version: APP_VERSION } = JSON.parse(
+  readFileSync(path.join(__dirname, "../../package.json"), "utf8"),
+) as { version: string };
 
 // Conservative allowlist for user IDs that are allowed to map onto a folder
 // under `PRIVATE_DIR`. The regex intentionally rejects any character that
@@ -168,7 +175,7 @@ export const createApp = (): express.Express => {
   app.get("/api/info", (_req, res) => {
     res.json({
       name: "Pixel Serve Test Server",
-      version: "1.0.0",
+      version: APP_VERSION,
       endpoints: {
         images: "/api/pixel/serve",
         health: "/api/health",

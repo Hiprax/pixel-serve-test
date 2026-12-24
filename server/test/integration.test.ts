@@ -1,8 +1,12 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import type { Response } from "supertest";
 import { createApp } from "../src/app";
 
+// `CORS_ORIGIN` decides whether CORS sets `Vary`, so use the default here and not
+// the value of the shell that runs the tests.
+vi.stubEnv("CORS_ORIGIN", undefined);
 const app = createApp();
 
 // supertest does not buffer unknown/binary content-types by default, so attach
@@ -28,7 +32,22 @@ const pngSize = (buf: Buffer): { width: number; height: number } => ({
   height: buf.readUInt32BE(20),
 });
 
+// The colour type follows at byte 25: 2 is full colour, 3 a palette of at most
+// 256 colours.
+const pngColourType = (buf: Buffer): number => buf.readUInt8(25);
+
 const PIXEL = "/api/pixel/serve";
+
+const getImage = (
+  query: Record<string, string | number>,
+  headers: Record<string, string> = {},
+) => request(app).get(PIXEL).query(query).set(headers).parse(bufferParser);
+
+const varyFields = (res: Response): string[] =>
+  String(res.headers.vary)
+    .split(",")
+    .map((field) => field.trim().toLowerCase())
+    .sort();
 
 describe("health and info endpoints", () => {
   it("GET /api/health returns ok", async () => {
@@ -41,6 +60,16 @@ describe("health and info endpoints", () => {
     const res = await request(app).get("/api/info");
     expect(res.status).toBe(200);
     expect(res.body.allowedExternalHosts).toContain("*.picsum.photos");
+  });
+
+  it("GET /api/info reports the version of the app that is running", async () => {
+    // The root package.json holds it: a release raises that one, not the
+    // versions of the two workspaces.
+    const { version } = JSON.parse(
+      readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+    ) as { version: string };
+    const res = await request(app).get("/api/info");
+    expect(res.body.version).toBe(version);
   });
 });
 
@@ -72,7 +101,110 @@ describe("local image serving", () => {
       .parse(bufferParser);
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toBe(contentType);
+    // A placeholder is sent in the requested format too, but cached briefly.
+    expect(res.headers["cache-control"]).toBe("public, max-age=3600");
     expect(res.body.length).toBeGreaterThan(0);
+  });
+
+  // `%31` is an encoded "1".
+  it.each([
+    ["a path with a leading slash", "/landscape1.jpg"],
+    [
+      "an encoded URL of this server",
+      "http://localhost:3001/api/landscape%31.jpg",
+    ],
+  ])("serves the file named by %s", async (_form, src) => {
+    const size = { width: 80, height: 60, format: "png" };
+    const expected = await getImage({ src: "landscape1.jpg", ...size });
+    const res = await getImage({ src, ...size });
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe("image/png");
+    // The cache policy proves that it is an image and not a placeholder, the
+    // bytes that it is the right one.
+    expect(res.headers["cache-control"]).toBe("public, max-age=3600");
+    expect(res.body.equals(expected.body)).toBe(true);
+  });
+
+  it("sends a PNG in full colour unless the request has a quality", async () => {
+    const query = {
+      src: "landscape1.jpg",
+      width: 80,
+      height: 60,
+      format: "png",
+    };
+    const full = await getImage(query);
+    const reduced = await getImage({ ...query, quality: 80 });
+    for (const res of [full, reduced]) {
+      expect(res.headers["content-type"]).toBe("image/png");
+      expect(res.headers["cache-control"]).toBe("public, max-age=3600");
+    }
+    expect(pngColourType(full.body)).toBe(2);
+    expect(pngColourType(reduced.body)).toBe(3);
+  });
+});
+
+describe("revalidation", () => {
+  const query = {
+    src: "landscape1.jpg",
+    width: 80,
+    height: 60,
+    format: "webp",
+  };
+
+  it.each([
+    ["a weak tag", (etag: string) => `W/${etag}`],
+    ["a list of tags", (etag: string) => `"other", ${etag}`],
+  ])("answers %s that matches with 304", async (_form, ifNoneMatch) => {
+    const first = await getImage(query);
+    const res = await getImage(query, {
+      "If-None-Match": ifNoneMatch(first.headers.etag),
+    });
+    expect(res.status).toBe(304);
+    expect(res.body).toHaveLength(0);
+    expect(res.headers.etag).toBe(first.headers.etag);
+    expect(res.headers["cache-control"]).toBe("public, max-age=3600");
+    // `res.send` would answer 304 too, by a check of its own after the image was
+    // made, and leave this header of the image in place.
+    expect(res.headers).not.toHaveProperty("content-disposition");
+  });
+
+  it("sends the image again when no tag matches", async () => {
+    const first = await getImage(query);
+    const almost = first.headers.etag.replace(/."$/, '"');
+    const res = await getImage(query, {
+      "If-None-Match": `"other", W/${almost}`,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("public, max-age=3600");
+    expect(res.headers.etag).toBe(first.headers.etag);
+    expect(res.body.equals(first.body)).toBe(true);
+  });
+
+  it("adds Accept-Encoding to the Vary field that CORS sets", async () => {
+    // The middleware sends its headers from four places: an image, a 304 for one,
+    // a 304 for the placeholder of a missing file, and the placeholder of an
+    // invalid request.
+    const missing = { ...query, src: "missing.jpg" };
+    const image = await getImage(query);
+    const placeholder = await getImage(missing);
+    const responses = [
+      image,
+      await getImage(query, { "If-None-Match": image.headers.etag }),
+      await getImage(missing, { "If-None-Match": placeholder.headers.etag }),
+      await getImage({ ...query, width: 5000 }),
+    ];
+    expect(
+      responses.map((res) => [
+        res.status,
+        res.headers["cache-control"],
+        varyFields(res),
+      ]),
+    ).toEqual([
+      [200, "public, max-age=3600", ["accept-encoding", "origin"]],
+      [304, "public, max-age=3600", ["accept-encoding", "origin"]],
+      [304, "public, max-age=60", ["accept-encoding", "origin"]],
+      [200, "public, max-age=60", ["accept-encoding", "origin"]],
+    ]);
   });
 });
 
@@ -119,20 +251,47 @@ describe("private folder access", () => {
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toBe("image/webp");
     expect(res.body.length).toBeGreaterThan(0);
-    // user1/photo.jpg exists → genuine resolve, long cache policy.
-    expect(res.headers["cache-control"]).toBe("public, max-age=3600");
+    // user1/photo.jpg exists → genuine resolve. The app's `cacheControl` is for
+    // public images; a private one must not be stored by a shared cache, and
+    // the browser asks again before each use (RFC 9111 §5.2.2.7 and §5.2.2.4).
+    expect(res.headers["cache-control"]).toBe("private, no-cache");
+  });
+
+  it("keeps a private image out of shared caches when it is revalidated", async () => {
+    const query = {
+      src: "photo.jpg",
+      folder: "private",
+      userId: "user1",
+      width: 80,
+      height: 60,
+      format: "webp",
+    };
+    const first = await getImage(query);
+    const res = await getImage(query, { "If-None-Match": first.headers.etag });
+    expect(res.body).toHaveLength(0);
+    expect(res.headers.etag).toBe(first.headers.etag);
+    expect(
+      [first, res].map(({ status, headers }) => [
+        status,
+        headers["cache-control"],
+      ]),
+    ).toEqual([
+      [200, "private, no-cache"],
+      [304, "private, no-cache"],
+    ]);
   });
 
   it("falls back gracefully when userId is missing for a private request", async () => {
     // No userId → getUserFolder returns the public baseDir, which has no
     // photo.jpg → soft fallback (still a valid 200 image, short cache policy).
+    // The answer depends on who asks, so it is private as well.
     const res = await request(app)
       .get(PIXEL)
       .query({ src: "photo.jpg", folder: "private", format: "jpeg" })
       .parse(bufferParser);
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toBe("image/jpeg");
-    expect(res.headers["cache-control"]).toBe("public, max-age=60");
+    expect(res.headers["cache-control"]).toBe("private, max-age=60");
   });
 });
 
@@ -151,10 +310,27 @@ describe("graceful fallbacks (security pipeline)", () => {
   it("falls back for a path-traversal attempt", async () => {
     const res = await request(app)
       .get(PIXEL)
-      .query({ src: "../../package.json", format: "jpeg" })
+      .query({ src: "../../package.json", format: "png" })
       .parse(bufferParser);
     expect(res.status).toBe(200);
-    expect(res.headers["content-type"]).toBe("image/jpeg");
+    // Had the file been read, it would have failed as an image, and the answer to
+    // that is a JPEG whatever the format.
+    expect(res.headers["content-type"]).toBe("image/png");
+  });
+
+  // The target is a real image next to `baseDir`, so only the path check keeps it
+  // from being served.
+  it.each([
+    ["a path with a leading slash", "/../private/user1/photo.jpg"],
+    [
+      "an encoded URL of this server",
+      "http://localhost:3001/api/..%2Fprivate%2Fuser1%2Fphoto.jpg",
+    ],
+  ])("does not serve a private photo through %s", async (_form, src) => {
+    const res = await getImage({ src, format: "png" });
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe("image/png");
+    expect(res.headers["cache-control"]).toBe("public, max-age=60");
   });
 
   it("hard-falls-back for an above-window dimension (verbatim placeholder ignores requested format)", async () => {
