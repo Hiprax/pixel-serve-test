@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-24
+
+### Changed
+
+- **Require Node.js 20.10 or newer (was 20).** The server is an ES module, and `pixel-serve-server` cannot be loaded as one on older versions. Vite, which builds the client, needs 20.19+ or 22.12+. (`package.json`, `server/package.json`, `README.md`)
+- **Serve private images with `Cache-Control: private, no-cache`.** This is the new default of `pixel-serve-server`; they were sent with the `public, max-age=3600` of public images. The configuration table in the README names both. (`README.md`)
+
+### Fixed
+
+- **Make the production build of the demo client work.** `npm run build` succeeded, but the page stayed empty: the bundle held two copies of React, the app's and the one of the linked `pixel-serve-client`, and crashed at the first hook. The dev server was not affected. (`client/vite.config.ts`, `server/test/client-bundle.test.ts`)
+- **Remove the link to a favicon that does not exist.** The page linked `/vite.svg`, which was never part of this app, so every visit requested it in vain. (`client/index.html`)
+- **Correct the README.** The setup started with an `npm install` in a folder without a `package.json` and never installed the dependencies of the two packages. The image bounds are 16-2000px, not 50-2000px, and the Content-Security-Policy is enabled, not disabled. The structure now shows `app.ts` and the tests, and `npm test` is named as a check to run before pushing, because CI does not run it. The troubleshooting section no longer points to server logs, which do not report image failures. (`README.md`)
+- **Correct two texts in the demo.** The Network section said that the server caches external images, which it does not, and the Local Images section named a folder that does not exist. (`client/src/App.tsx`)
+- **Report the version of the app from `/api/info`.** It always said `1.0.0`. The version now comes from the root `package.json`. (`server/src/app.ts`)
+
+### Security
+
+- **Update the locked dependencies.** `npm audit` reported 13 vulnerable packages, 4 of them critical, and now reports none. `proxy-addr`, `body-parser`, `qs` and `ip-address` are used by the running server; the others, such as `vite` and `vitest`, only by the tools. (`package-lock.json`)
+
 ## [1.3.0] - 2026-07-20
 
 ### Added
@@ -34,7 +53,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Documentation
 
-- **Document the internal-host-detection setting.** Added an "Internal website host" row to the Server Configuration tables in this package's `README.md` and the root `CLAUDE.md`, noting that the bare hostname matches any port. (`README.md`, root `CLAUDE.md`)
+- **Document the internal-host-detection setting.** Added an "Internal website host" row to the Server Configuration table in the README, noting that the bare hostname matches any port. (`README.md`)
 
 ## [1.2.4] - 2026-05-12
 

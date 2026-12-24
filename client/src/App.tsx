@@ -22,8 +22,8 @@ type TestSection =
 
 const API_URL = "/api/pixel/serve";
 
-// Local images stored on the server (test/server/public/images/)
-// Paths are relative to the server's baseDir (no leading slash)
+// Local images stored on the server (server/public/images/)
+// Paths are relative to the server's baseDir (a leading slash is optional)
 const LOCAL_IMAGES = {
   landscape1: "landscape1.jpg",
   landscape2: "landscape2.jpg",
@@ -320,7 +320,7 @@ function LocalSection() {
       <h2>Local Images</h2>
       <p className="section-desc">
         Images stored locally on the server in{" "}
-        <code>test/server/public/images/</code>. These demonstrate the core use
+        <code>server/public/images/</code>. These demonstrate the core use
         case: serving and optimizing images from your own filesystem.
       </p>
 
@@ -1086,8 +1086,7 @@ function NetworkSection() {
       <div className="demo-card wide">
         <h3>✅ Allowed Hosts</h3>
         <p className="card-desc">
-          Images from these domains are fetched, processed, and cached by the
-          server:
+          Images from these domains are fetched and processed by the server:
         </p>
         <div className="allowed-hosts">
           <span className="host-badge">picsum.photos</span>
